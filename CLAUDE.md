@@ -18,7 +18,6 @@ At the start of every new session:
 
 ## Critical Rules
 
-- **Never run `git commit` / `git push` on your own** unless explicitly asked. Provide the commands for the user to run manually.
 - **Do not over-engineer**: implement only what's asked — no extra endpoints, entities, or config. When in doubt, do less.
 - **Reuse before creating**: search `src/main/java/com/alantsai/ticketrush/` for an existing policy / port / adapter / mapper before writing a new one.
 - **Verify the schema before modifying queries**: check `src/main/resources/db/migration/` before assuming a column exists.
@@ -28,13 +27,12 @@ At the start of every new session:
 
 ## Hard Rules
 
-> Scannable red-line list. Each rule is tagged with **how it is enforced** — `編譯` (compiler),
-> `測試` (ArchUnit / integration test), `lint` (spotless / checkstyle), or `自律` (convention
-> only, nothing catches it). The `自律` ones are where your attention actually matters.
+Split by **how each rule is enforced**. The machine-enforced ones are caught by `./mvnw test` (ArchUnit) or `./mvnw verify` (Testcontainers) — they carry their reasoning because on this project the reasoning *is* the lesson, not just the rule. **The self-discipline ones are where your attention actually matters**: nothing will catch them, and more than half of them are about how to measure rather than how to code.
+
+### Machine-enforced — violating these fails `./mvnw test` / `./mvnw verify`
 
 - 🚫 **Never put a framework annotation in `domain/`** — no Spring, JPA, or Jackson annotations. The domain must know nothing about which lock strategy is in use; that is what makes "four strategies, zero domain changes" true. 〔**測試**〕
 - 🚫 **Never inject `PurchaseTicketUseCase` directly — including via `@Qualifier` or `@Primary`.** Access is only through `PurchaseFacade`'s `Map<String, PurchaseTicketUseCase>`. A plain single injection already fails at startup with `NoUniqueBeanDefinitionException`, so that is not what this rule is for — **it exists to stop someone making it "work" with a qualifier**, which silently binds that class to one strategy and destroys the "one API, four implementations" premise with no error message. 〔**測試**〕
-- 🚫 **Never rely on `synchronized` to make a `@Transactional` method concurrency-safe** — the lock is narrower than the transaction. `@Transactional` is an AOP proxy: the commit happens *after* the method returns, so the next thread enters the synchronized block before the previous transaction is visible. Measured on this project: adding `synchronized` to the no-lock strategy still oversold 47 tickets. 〔**自律**〕
 - 🚫 **Never put `@Transactional` on a controller or a repository** — it belongs on application services only. On a controller it drags HTTP handling into the transaction; on a repository it cannot span multiple repositories atomically. 〔**測試**〕
 - 🚫 **Never call a `@Transactional` method from inside the same class** — self-invocation bypasses the AOP proxy and the transaction silently does not apply. This is the single most common Spring mistake. It was self-discipline only until the optimistic-lock layer, where `transactionalMethodsAreNeverSelfInvoked` (a custom ArchUnit condition that walks the call graph) turned it into a check. 〔**測試**〕
 - 🚫 **Never put `@Transactional` on the class that holds a retry loop** — the connection stays checked out for the entire loop. Under 1000 concurrent requests with a pool of 50, a retry storm drains the pool and what you measure becomes "waiting for a connection" rather than "retrying"; the pessimistic layer already proved those two are indistinguishable on a latency chart. The loop and the single attempt must be separate beans. 〔**測試**〕
@@ -44,6 +42,10 @@ At the start of every new session:
 - 🚫 **Never let a JPA entity leak out of `adapter/out/persistence/`** — domain models and `XxxJpaEntity` are separate types joined by a mapper. 〔**測試**〕
 - 🚫 **Never use `@CrossOrigin` on a controller** — CORS is configured once in `WebConfig`. 〔**測試**〕
 - 🚫 **Never use H2 in tests** — H2's locking behaviour differs from PostgreSQL, so green tests would coexist with an overselling production system. All integration tests run against Testcontainers with `postgres:17` / `redis:7`, matching `~/dev-databases`. 〔**測試**〕
+
+### Self-discipline — nothing catches these
+
+- 🚫 **Never rely on `synchronized` to make a `@Transactional` method concurrency-safe** — the lock is narrower than the transaction. `@Transactional` is an AOP proxy: the commit happens *after* the method returns, so the next thread enters the synchronized block before the previous transaction is visible. Measured on this project: adding `synchronized` to the no-lock strategy still oversold 47 tickets. 〔**自律**〕
 - 🚫 **Never run concurrency tests against the shared `~/dev-databases`** — its `max_connections` is the default 100; the pessimistic-lock strategy will exhaust it and take down every other project on port 5432. Concurrency always goes through Testcontainers. 〔**自律**〕
 - 🚫 **Never modify a Flyway migration that has already been applied** — the checksum will mismatch and startup fails. Add a new migration instead. 〔**自律**〕
 - 🚫 **Never report a throughput number without its spread** — a single measurement carries no reliability information, and this project has measured 52% spread on the same configuration. `run-load-test.sh` always prints each run, the median and the range; quote all three. Two numbers whose gap is smaller than the noisier one's range do not support a conclusion — say "the data cannot tell them apart" rather than picking the favourable run. Keep the range formula fixed at `(max-min)/median`: switching the denominator to `min` turns 52% into 72% and would let any fix look effective. 〔**自律**〕
@@ -55,16 +57,6 @@ At the start of every new session:
 - 🚫 **Never delete or "fix" the overselling test in the no-lock strategy** — it is meant to be red. It is the evidence that the problem is real, and it is the opening figure of the README. 〔**自律**〕
 - 🚫 **Never run `./mvnw spring-boot:run` on your own** — the user starts the app for verification. 〔**自律**〕
 - 🚫 **Never modify `.env`** — that's the user's local config; only edit `.env.example`. 〔**自律**〕
-
----
-
-## Communication Style
-
-- Default reply language is **Traditional Chinese**; switch to English only when the user does.
-- When the user says 「不用」 or interrupts, stop immediately and keep replies brief.
-- Before a change touching 3+ files, outline the plan (which files, what changes) and wait for confirmation.
-- When a requirement is ambiguous, ask one key question rather than guessing the implementation.
-- Match reply length to question complexity. Simple question → direct answer, no headers.
 
 ---
 
@@ -108,6 +100,53 @@ Three layers work together:
 | **Spec**    | `openspec/changes/<name>/`           | Per-change proposal / design / specs / tasks                 |
 | **Process** | openspec + selected superpowers      | Change management + TDD / verification / debugging discipline |
 
+### How openspec and superpowers divide the work
+
+**Core principle: openspec owns artifacts and state; superpowers owns thinking discipline.**
+
+- **openspec** = the artifact / state machine — the change folder, proposal / design / specs / tasks, progress checkboxes, archive merge-back. It knows where you are, what artifact comes next, and what format it must take.
+- **superpowers** = cognitive discipline — how to ask, how to debug, how to confirm done. **It produces no files and owns no state.**
+
+**Rule 1 — superpowers never creates files.** Conclusions go back into openspec's locations: a brainstorming outcome goes to `changes/<name>/design.md`; a systematic-debugging root cause is routed by the table below. Never open a separate plan file or report file — superpowers will want to, and this rule is what stops it.
+
+**Root-cause routing** — not "write every root cause into lessons", that is what bloats it:
+
+| Root cause | Goes to | Accumulates? |
+| --- | --- | --- |
+| **A** Fixable inside the current change | a task in `tasks.md` (insert as `2b`) | ❌ leaves with the archive |
+| **B** Can become a guardrail | an ArchUnit rule in `architecture/` | ❌ the machine remembers it |
+| **C** Will be hit again and nothing catches it | `tasks/lessons.md` | ✅ **the only accumulating one — highest bar** |
+| **D** One-off (typo, environment, upstream already fixed) | nowhere | ❌ |
+
+Most root causes are A / B / D. **Only C goes into `lessons.md`.** On this project there is a fifth, project-specific route: **"I assumed X, it was actually Y" always goes to `lessons.md`** regardless of the above — that file is the evidence of the learning curve, not just a pitfall list.
+
+**Rule 2 — which explore tool:**
+
+| Situation | Use |
+| --- | --- |
+| **You don't know what to build** (requirement undefined, several options, needs a human decision) | `superpowers:brainstorming` — one question at a time, decisions via `AskUserQuestion` |
+| **You know what to build, not how things look today** (which classes it touches, what the current numbers are) | `openspec-explore` — it runs inside the openspec context and knows what is in `specs/` |
+
+**Rule 3 — skills are conditional, not default.** Even whitelisted skills fire only when their condition holds; do not run the whole set because one "might apply":
+
+| Skill | Fires when | Does not fire |
+| --- | --- | --- |
+| `brainstorming` | requirement is vague or has several options | requirement is clear → go straight to propose |
+| `test-driven-development` | application service / domain logic | scaffolding, config, docs |
+| `verification-before-completion` | **unconditional** — before any "done" claim | never skipped |
+| `systematic-debugging` | a bug **whose root cause is unclear** | obvious typo / compile error → just fix it |
+| `grill-me` *(local skill, not superpowers)* — **mode A** | the user asks, **or** the design converged with no option ever rejected, **or** the plan asserts "X needs no change" without evidence | requirement is clear, single file, behaviour unchanged |
+| `grill-me` — **mode B** | **after every strategy layer completes** (see the learning constraint below) | never skipped for a strategy layer |
+
+**Rule 4 — on conflict, the openspec schema wins.** The schema is per-project and is fed in by `openspec instructions` at the moment an artifact is generated; superpowers is global and injected wholesale by a SessionStart hook. When they disagree about format or splitting, follow the schema.
+
+**Rule 5 — the *superpowers* whitelist is four skills** (skills under `.claude/skills/` are this repo's own and are governed by the table above, not by this rule): `brainstorming`, `test-driven-development`, `verification-before-completion`, `systematic-debugging`. **The SessionStart hook injects all 14 — nothing else is used.** Explicitly not used: `using-git-worktrees`, `finishing-a-development-branch`, `requesting-code-review`, `receiving-code-review`, `subagent-driven-development`, `dispatching-parallel-agents`, `writing-plans`, `executing-plans` — planning and execution go through openspec, branching goes through GitFlow.
+
+**Rule 6 — requirements and bugs take different paths.**
+
+- **Vague requirement → ask the user one key question.** Do not guess and implement.
+- **Unclear bug → find the root cause yourself** (`systematic-debugging`). Do not push it back to the user, unless you cannot reproduce it — then ask for repro steps.
+
 ### The learning constraint — read this before writing code
 
 The user has chosen **AI writes, user reviews**. That is a deliberate trade: it gets the load-test data faster, at the cost of hands-on practice. To keep the review from becoming a rubber stamp, three things are **mandatory**:
@@ -122,16 +161,25 @@ The most valuable part of this project is **interpreting the data**, not produci
 
 This is the user's established flow. Follow it as written; do not reorder or skip steps.
 
-1. **Branch first** — cut from `develop`. This happens *before* the change folder exists. Branch name is `<type>/<full change name>`, **keeping the change's verb prefix** so the branch, the change folder, and the archived folder all read the same and need no mental translation:
+1. **Branch first** — cut from `develop`. This happens *before* the change folder exists.
 
-   | change prefix | branch type |
-   | --- | --- |
-   | `add-` / `improve-` | `feat/` |
-   | `fix-` | `fix/` |
-   | `refactor-` | `refactor/` |
-   | `enforce-` | `chore/` |
+   **The branch is named after what it delivers (its PR title), not after a change.** A change is one commit — an independently revertable logical unit. A branch is one PR — an independently mergeable *delivery* unit. **One branch holding N changes is normal, not an exception.**
 
-   Example: change `add-project-skeleton` → branch `feat/add-project-skeleton`.
+   ```
+   N=1   the change is the whole delivery → the verb prefix becomes the type
+         change add-project-skeleton          → branch feat/project-skeleton
+         change fix-optimistic-retry-storm    → branch fix/optimistic-retry-storm
+   N>1   name the theme; type follows its dominant nature
+         → feat/redis-preflight-layer
+   too big  split one theme across several PRs
+         → feat/redis-preflight-layer-1 / -2
+   ```
+
+   `add-` / `improve-` → `feat/`, `fix-` → `fix/`, `refactor-` → `refactor/`, `enforce-` / tooling / config → `chore/`, plus `perf/` and `docs/`.
+
+   Branch names are always **noun phrases** — `feat/project-skeleton`, never `feat/add-project-skeleton`. The verb is already said by the type.
+
+   **No placeholder branch names** (`1`, `2`, `3`). The theme is known before you start. Only genuine exploration justifies a temporary name, and it **must be renamed before the first push** — renaming after a push means `git push origin :old new` plus resetting upstream, and it breaks any open PR link.
 2. **Create the change** — `openspec new change "<name>" --schema spec-driven-custom`, then design → proposal → specs → tasks. **The user approves before any code is written.**
 3. **Mark it in progress** — record the change name and goal in `tasks/todo.md`.
 4. **Implement** — block by block (see Phase 3). Each block must pass the Pre-Change Checklist before moving on, but **do not commit per block**.
@@ -146,7 +194,8 @@ This is the user's established flow. Follow it as written; do not reorder or ski
 
 ### Phase 1 — Explore & Design
 
-- Use `openspec-explore` (or `superpowers:brainstorming` — one question at a time, decisions via `AskUserQuestion`) to clarify requirements.
+- Pick `openspec-explore` or `superpowers:brainstorming` per Rule 2.
+- **Optional adversarial pass — `grill-me` (mode A)**, after the design takes shape and before `openspec-propose`. It is the mirror of brainstorming: brainstorming grows the idea, grill-me assumes it has a hole and goes looking. **Do not interleave the two** — one diverges, the other probes. It writes nothing; its output is a decision summary that feeds straight into propose.
 - Write the approved design to `openspec/changes/<name>/design.md`.
 
 ### Phase 2 — Specify
@@ -172,11 +221,40 @@ This is the user's established flow. Follow it as written; do not reorder or ski
 - Move deferred items to `tasks/todo.md`; append new lessons to `tasks/lessons.md`.
 - Debug at any phase with `superpowers:systematic-debugging` — find the root cause before fixing.
 
+### Does a bug get its own change?
+
+The test: **if this bug is not fixed, can the current change still claim to be done?**
+
+| Situation | What to do |
+| --- | --- |
+| No change in progress (found while reading results, user-reported, from a review) | **Open a fix change** |
+| In progress, and the bug is inside this change's scope (you just wrote it) | Fold it into the current change, inserted as `2b` in `tasks.md` |
+| In progress, but the bug is unrelated to this change | **Open a separate fix change** — folding it in costs the current change its "independently revertable" property |
+
+**Threshold**: if behaviour does not change (typo, comment, formatting), no change is opened — just fix and commit.
+
+**How a fix change writes its spec** — this matters more than whether to open one:
+
+| Nature of the bug | Spec handling |
+| --- | --- |
+| The spec was clear; the code just didn't do it | No spec change; add the test. `skip_specs: true` is acceptable |
+| **The spec never covered this situation (most common)** | Add a `#### Scenario:` to the existing requirement — *that* is the real spec delta |
+
+If the spec were complete and had matching tests, the bug usually would not exist — so **most bugs expose a gap in the spec, not an oversight in the implementation**. A fix change **adds a scenario by default**, so `openspec archive` merges it into the master spec and the same bug cannot come back.
+
+⚠️ **On this project a "bug" is often a measurement artefact, not a code defect.** Before opening a fix change for a surprising number, rule out position bias, an unrelated workload on the host, and a spread wider than the gap — the Hard Rules above say how. Opening a change to "fix" a number that was never real is worse than doing nothing.
+
 ### Memory rules
 
 **`tasks/todo.md`** — update when: starting a change (record name + goal), finishing one (verify goals met, move to done), discovering a cross-change side effect (write it immediately), or deferring a feature (record the reason and the condition).
 
-**`tasks/lessons.md`** — append after corrections OR after the user confirms a non-obvious approach worked. **Only real pitfalls belong here.** Three things do not: restatements of official docs (delete), project conventions and architecture decisions (move to `openspec/project/` — move first, then delete), and rules already enforced by a guardrail (delete — if a machine catches it, nobody needs to remember it). Prune periodically.
+**`tasks/lessons.md`** — append after corrections OR after the user confirms a non-obvious approach worked. **Only real pitfalls belong here** (route C above), **plus every "I assumed X, it was actually Y"** — on this project that file is the evidence of the learning curve. Three things do not belong: restatements of official docs (delete), project conventions and architecture decisions (move to `openspec/project/` — **move first, then delete**), and rules already enforced by an ArchUnit guardrail (delete — if a machine catches it, nobody needs to remember it).
+
+**Pruning trigger and criterion** — "prune periodically" with no trigger means it never happens:
+
+- **Trigger**: check on every archive.
+- **The criterion is duplication, not entry count.** An entry earns its place if it is a specific pitfall that nothing else records. Delete only when the same rule already lives in `openspec/project/`, in this CLAUDE.md, or in another entry of the same file — and when it does, keep the canonical copy and leave a pointer rather than dropping the reasoning. **Never cut by headcount** — it destroys knowledge that exists nowhere else.
+- **The per-session cost is real, but deletion is the wrong lever.** The Session Start Checklist reads this file every session. When it grows past what is worth loading wholesale, change *how* it is read — scan the `##` topic headings and open only the section relevant to the work at hand — instead of deleting entries that earn their place.
 
 ---
 
